@@ -32,11 +32,36 @@ use advanced_testcase;
  * @package   block_ranking
  * @copyright 2024 block_ranking contributors
  * @license   http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
- * @covers \block_ranking\manager
- * @covers \block_ranking\block_ranking_helper
- * @covers \block_ranking\privacy\provider
  */
+#[\PHPUnit\Framework\Attributes\CoversClass(manager::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(block_ranking_helper::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(privacy\provider::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(task\refresh_ranking_cache::class)]
 class block_ranking_test extends advanced_testcase {
+
+    /** Keep every positive score and remove stale cache entries after a reset. */
+    public function test_cache_retains_ties_and_clears_stale_courses(): void {
+        global $DB;
+        $this->resetAfterTest();
+        $course = $this->getDataGenerator()->create_course();
+        foreach ([12, 12, 5, 0] as $points) {
+            $user = $this->getDataGenerator()->create_user();
+            $DB->insert_record('ranking_points', [
+                'courseid' => $course->id, 'userid' => $user->id, 'points' => $points,
+                'timecreated' => time(), 'timemodified' => time(),
+            ]);
+        }
+        $task = new \block_ranking\task\refresh_ranking_cache();
+        $task->execute();
+        $task->execute();
+        $conditions = ['courseid' => $course->id];
+        $rows = $DB->get_records('ranking_cache', $conditions, 'position', 'userid, position, total_users');
+        $this->assertEquals([1, 1, 3], array_column($rows, 'position'));
+        $this->assertEquals([3, 3, 3], array_column($rows, 'total_users'));
+        $DB->set_field('ranking_points', 'points', 0, $conditions);
+        $task->execute();
+        $this->assertFalse($DB->record_exists('ranking_cache', $conditions));
+    }
 
     /**
      * Test that points are added correctly for a user.

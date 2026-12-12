@@ -37,7 +37,8 @@ class refresh_ranking_cache extends \core\task\scheduled_task {
 
         // Get all courses that have ranking points.
         $courseids = $DB->get_fieldset_sql(
-            "SELECT DISTINCT courseid FROM {ranking_points} WHERE points > 0"
+            "SELECT courseid FROM {ranking_points} WHERE points > 0
+             UNION SELECT courseid FROM {ranking_cache}"
         );
 
         if (empty($courseids)) {
@@ -52,25 +53,13 @@ class refresh_ranking_cache extends \core\task\scheduled_task {
     private function refresh_course_ranking($courseid) {
         global $DB;
 
-        // Delete existing cache for this course.
-        $DB->delete_records('ranking_cache', ['courseid' => $courseid]);
-
-        // Count total users once (avoids correlated subquery per row).
-        $totalusers = $DB->count_records_select('ranking_points',
-            'courseid = ? AND points > 0', [$courseid]);
-
-        if ($totalusers == 0) {
-            return;
-        }
-
-        // Use window function (MariaDB 10.2+) to calculate rankings.
-        $sql = "SELECT courseid, userid, points,
-                       RANK() OVER (ORDER BY points DESC) as position
-                FROM {ranking_points}
-                WHERE courseid = :courseid AND points > 0
-                ORDER BY points DESC";
-
+        // Moodle keys result sets by the first column. Use the unique points row ID.
+        $sql = "SELECT id, courseid, userid, points,
+                       RANK() OVER (ORDER BY points DESC) AS position
+                  FROM {ranking_points}
+                 WHERE courseid = :courseid AND points > 0";
         $rankings = $DB->get_records_sql($sql, ['courseid' => $courseid]);
+        $totalusers = count($rankings);
 
         $now = time();
         $records = [];
@@ -85,7 +74,12 @@ class refresh_ranking_cache extends \core\task\scheduled_task {
             $records[] = $record;
         }
 
-        // Batch insert all records.
-        $DB->insert_records('ranking_cache', $records);
+        // Publish the full course atomically, including an empty ranking.
+        $transaction = $DB->start_delegated_transaction();
+        $DB->delete_records('ranking_cache', ['courseid' => $courseid]);
+        if ($records) {
+            $DB->insert_records('ranking_cache', $records);
+        }
+        $transaction->allow_commit();
     }
 }
